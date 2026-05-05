@@ -1,3 +1,4 @@
+#include "boost/asio/io_context.hpp"
 #include <iostream>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio.hpp>
@@ -15,9 +16,13 @@ using TCP = boost::asio::ip::tcp;
 class Session : public std::enable_shared_from_this<Session>
 {
   TCP::socket socket_;
+  // [TODO] next: how does this buffer_ work. 
+  // does it store the data of this session? 
+  // do we need to use it, or beast put things to req already
   beast::flat_buffer buffer_;
   beast::http::request<beast::http::string_body> req_;
   boost::asio::any_io_executor async_executor_;
+  boost::asio::io_context& ioc_;
 
 private:
 
@@ -88,8 +93,8 @@ private:
   }
 
 public:
-  explicit Session(TCP::socket socket, boost::asio::any_io_executor executor)
-    : socket_(std::move(socket)) ,async_executor_(executor)
+  explicit Session(TCP::socket socket, boost::asio::any_io_executor executor, boost::asio::io_context& ioc)
+    : socket_(std::move(socket)) ,async_executor_(executor), ioc_(ioc)
   {}
 
   void run()
@@ -104,6 +109,9 @@ class Listener : public std::enable_shared_from_this<Listener>
   TCP::acceptor acceptor_;
   TCP::socket socket_;
   boost::asio::any_io_executor executor_;
+  boost::asio::io_context& ioc_;
+
+
 
 private:
   void do_accept()
@@ -124,7 +132,7 @@ private:
                 << " local="  << local.address().to_string()  << ":" << local.port()
                 << "\n";
             }
-            std::make_shared<Session>(std::move(self->socket_), self->executor_)->run();
+            std::make_shared<Session>(std::move(self->socket_), self->executor_, self->ioc_)->run();
             self->do_accept();
         }
     );
@@ -132,7 +140,7 @@ private:
 
 public:
   Listener(boost::asio::io_context& ioc, TCP::endpoint endpoint, boost::asio::any_io_executor executor) 
-    : acceptor_(ioc), socket_(ioc), executor_(executor)
+    : acceptor_(ioc), socket_(ioc), executor_(executor), ioc_(ioc)
   {
     boost::system::error_code ec;
     acceptor_.open(endpoint.protocol(), ec);
