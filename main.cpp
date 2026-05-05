@@ -2,52 +2,73 @@
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio.hpp>
 #include <vector>
+#include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
 
 
 namespace IP = boost::asio::ip;
+namespace beast = boost::beast;
+
 using TCP = boost::asio::ip::tcp;
 
 
 class Session : public std::enable_shared_from_this<Session>
 {
   TCP::socket socket_;
-  std::array <char, 10> buffer_;
+  beast::flat_buffer buffer_;
+  beast::http::request<beast::http::string_body> req_;
 
 private:
+
+  void close_socket()
+  {
+    std::cout << "[Session][close_socket]\n";
+    boost::system::error_code ec;
+    socket_.shutdown(TCP::socket::shutdown_send, ec);
+  }
+
+  void on_write(boost::system::error_code ec, std::size_t n) 
+  {
+    std::cout << "[Session][on_write]\n";
+    if (ec) {
+      return;
+    }
+    close_socket();
+    register_one_session_handler();
+  }
+
+
   void on_read(boost::system::error_code ec, std::size_t n)
   {
+    std::cout << "[Session][on_read]\n";
     if (ec) {
       return;
     }
 
-    std::cout << "[on_read]\n";
-    std::cout.write(buffer_.data(), n);
-    std::cout << "\n";
+    auto res = std::make_shared<beast::http::response<beast::http::string_body>>();
+    res->version(req_.version());
+    res->keep_alive(false);
+    res->body() = "hello";
+    res->prepare_payload();
 
-    boost::asio::async_write(
+    beast::http::async_write(
         socket_,
-        boost::asio::buffer("mua"),
-        [](boost::system::error_code ec, std::size_t n)
-        {
-
-
+        *res,
+        [self=shared_from_this(), res] (boost::system::error_code ec, std::size_t n) {
+          self->on_write(ec, n);
         }
     );
 
-
-
-    do_read();
   }
 
-  void do_read()
+  void register_one_session_handler()
   {
-    boost::asio::async_read(
+    std::cout << "[Session][register_one_session_handler]\n";
+    boost::beast::http::async_read(
         socket_,
-        boost::asio::buffer(buffer_),
-        [self = shared_from_this()] (boost::system::error_code ec, std::size_t n)
-        {
-          self->on_read(ec, n);
-        }
+        buffer_,
+        req_,
+        beast::bind_front_handler(&Session::on_read, shared_from_this())
     );
   }
 
@@ -57,7 +78,7 @@ public:
 
   void run()
   {
-    do_read();
+    register_one_session_handler();
   }
 };
 
