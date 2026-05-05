@@ -17,6 +17,7 @@ class Session : public std::enable_shared_from_this<Session>
   TCP::socket socket_;
   beast::flat_buffer buffer_;
   beast::http::request<beast::http::string_body> req_;
+  boost::asio::any_io_executor async_executor_;
 
 private:
 
@@ -38,13 +39,9 @@ private:
   }
 
 
-  void on_read(boost::system::error_code ec, std::size_t n)
-  {
-    std::cout << "[Session][on_read]\n";
-    if (ec) {
-      return;
-    }
 
+  void send_response()
+  {
     auto res = std::make_shared<beast::http::response<beast::http::string_body>>();
     res->version(req_.version());
     res->keep_alive(false);
@@ -61,6 +58,24 @@ private:
 
   }
 
+  void on_read(boost::system::error_code ec, std::size_t n)
+  {
+    std::cout << "[Session][on_read]\n";
+    if (ec) {
+      return;
+    }
+
+    if (req_.target() == "/sleep") {
+      boost::asio::post(async_executor_, [self=shared_from_this()] {
+          std::this_thread::sleep_for(std::chrono::seconds(10));
+          self->send_response();
+      });
+
+    } else {
+      send_response();
+    }
+  }
+
   void register_one_session_handler()
   {
     std::cout << "[Session][register_one_session_handler]\n";
@@ -73,8 +88,9 @@ private:
   }
 
 public:
-  explicit Session(TCP::socket socket)
-    : socket_(std::move(socket)) {}
+  explicit Session(TCP::socket socket, boost::asio::any_io_executor executor)
+    : socket_(std::move(socket)) ,async_executor_(executor)
+  {}
 
   void run()
   {
@@ -87,6 +103,7 @@ class Listener : public std::enable_shared_from_this<Listener>
 {
   TCP::acceptor acceptor_;
   TCP::socket socket_;
+  boost::asio::any_io_executor executor_;
 
 private:
   void do_accept()
@@ -107,15 +124,15 @@ private:
                 << " local="  << local.address().to_string()  << ":" << local.port()
                 << "\n";
             }
-            std::make_shared<Session>(std::move(self->socket_))->run();
+            std::make_shared<Session>(std::move(self->socket_), self->executor_)->run();
             self->do_accept();
         }
     );
   }
 
 public:
-  Listener(boost::asio::io_context& ioc, TCP::endpoint endpoint) 
-    : acceptor_(ioc), socket_(ioc)
+  Listener(boost::asio::io_context& ioc, TCP::endpoint endpoint, boost::asio::any_io_executor executor) 
+    : acceptor_(ioc), socket_(ioc), executor_(executor)
   {
     boost::system::error_code ec;
     acceptor_.open(endpoint.protocol(), ec);
@@ -132,13 +149,29 @@ public:
 
 
 
+std::thread spawn_server(unsigned short port, boost::asio::any_io_executor executor)
+{
+  auto ioc = std::make_shared<boost::asio::io_context>();
+  const auto address = IP::make_address("0.0.0.0");
+
+  std::make_shared<Listener>(*ioc, TCP::endpoint{address, port}, executor) -> run();
+
+  return std::thread([ioc, port] {
+    std::cout << "server running at " << port << "\n";
+    ioc->run();
+  });
+
+
+
+}
+
+
 
 int main()
 {
-  boost::asio::io_context ioc;
-  const auto address = IP::make_address("0.0.0.0");
-  const unsigned int port = 8080;
-
-  std::make_shared<Listener>(ioc, TCP::endpoint{address, port}) -> run();
-  ioc.run();
+  boost::asio::thread_pool pool(4);
+  auto t1 = spawn_server(8080, pool.get_executor());
+  auto t2 = spawn_server(8090, pool.get_executor());
+  t1.join();
+  t2.join();
 }
